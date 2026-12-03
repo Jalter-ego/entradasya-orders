@@ -239,10 +239,25 @@ Aplican las migraciones, generan su propia clave RSA y usan dobles HTTP de event
 
 ```bash
 docker build -t entradasya-orders .
-docker run --rm -p 3003:3003 --env-file .env entradasya-orders
 ```
 
-La imagen no lee `.env` ni incluye las migraciones: la configuración llega por variables de entorno (con `HOST=0.0.0.0`).
+Para la demostración integrada, ejecutar desde PowerShell en la carpeta que
+contiene los ocho repositorios, después de preparar la red, bases y claves
+según la guía:
+
+```powershell
+docker build -t entradasya-orders:demo ./entradasya-orders
+docker run --rm --network entradasya-red --env-file ./demo/orders.env -v "${PWD}/demo/keys/auth-public.pem:/app/keys/auth-public.pem:ro" entradasya-orders:demo npm run migrate
+docker run -d --name orders --network entradasya-red --env-file ./demo/orders.env -v "${PWD}/demo/keys/auth-public.pem:/app/keys/auth-public.pem:ro" entradasya-orders:demo
+```
+
+La imagen de clase incluye scripts y migraciones, compila TypeScript y ejecuta
+`npm start`. La configuración llega por variables de entorno (con
+`HOST=0.0.0.0`); los archivos `.env` y las claves no se copian a la imagen.
+Antes de arrancar hay que aplicar las migraciones. Para conectar todos los
+servicios, montar la clave pública y preparar las bases, seguir la
+[guía de Docker de la clase](../DOCKER-CLASE.md). Cada contenedor se ejecuta
+manualmente con `docker run` en la red `entradasya-red`.
 
 ## Límites de v1
 
