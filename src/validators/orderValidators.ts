@@ -14,7 +14,9 @@ export const createOrderSchema = z.object({
   }).strict(),
 }).strict();
 
-export const idempotencyKeySchema = z.string({ required_error: 'Falta el header Idempotency-Key' })
+export const idempotencyKeySchema = z.string({
+  error: (issue) => (issue.input === undefined ? 'Falta el header Idempotency-Key' : undefined),
+})
   .min(1).max(128).regex(/^[A-Za-z0-9._:-]+$/, 'Solo letras, números y . _ : -');
 
 export const orderIdSchema = uuid;

@@ -1,4 +1,4 @@
-import type { ZodType, ZodTypeDef } from 'zod';
+import type { ZodType } from 'zod';
 import { INTERNAL_TOKEN_HEADER, REMOTE_UNAVAILABLE } from '../constants/constants.js';
 import { log } from '../utils/logger.js';
 
@@ -26,7 +26,7 @@ export interface CallOptions<T> {
   path: string;
   body?: unknown;
   requestId: string;
-  schema: ZodType<T, ZodTypeDef, unknown>;
+  schema: ZodType<T, unknown>;
   timeoutMs?: number;
 }
 
