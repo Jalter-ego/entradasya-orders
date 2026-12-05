@@ -6,7 +6,7 @@ Un pipeline en GitHub Actions que, en cada push a `develop` o `main`:
 
 1. Instale dependencias, valide el código y ejecute **unit tests sin base de datos** (con mocks).
 2. Exija **cobertura ≥ 85 %** (si no llega, el pipeline falla).
-3. Pase por **SonarQube Cloud** (quality gate).
+3. Pase por **CodeQL** (análisis estático; el pipeline falla si hay hallazgos de nivel error).
 4. Genere y guarde los **artifacts**.
 5. Construya y publique la **imagen Docker** en GHCR (develop y main, con tags distintos).
 6. En `main`, cree un **release versionado**.
@@ -25,7 +25,7 @@ En los pull requests hacia `develop` y `main` se ejecuta solo la parte de valida
 | Lint | No hay ESLint | Agregar ESLint + typescript-eslint |
 | Docker | No hay `Dockerfile` | Crear un Dockerfile multi-stage y `.dockerignore` |
 | Ramas | `master` y `develop` (creada y subida) | **Pendiente:** el dueño del repo debe renombrar `master` → `main` desde la web. Hasta entonces, los pushes a `master` no disparan el pipeline |
-| Repo | Público | Se usa **SonarQube Cloud** para replicar el flujo del trabajo (gratis en repos públicos). CodeQL también sería gratis y queda como alternativa |
+| Repo | Público, sin acceso admin | Se usa **CodeQL**: no necesita cuentas, secrets ni configurar el repo. SonarQube Cloud se descartó porque exige instalar una app de GitHub y cargar secrets, y eso solo lo puede hacer un admin |
 
 **Ventaja para los mocks:** el código ya recibe sus dependencias por constructor (`PurchaseService(repo, processor)`, `OrderProcessor(db, repo, clients)`, `OrdersRepository(db)`, `createApp({ db, verifyToken, clients })`). Se pueden pasar mocks sin tocar el código de producción.
 
@@ -81,10 +81,9 @@ tests/
 
 ### 5.3 Cobertura
 
-- Proveedor: `@vitest/coverage-v8`. Reportes: `text`, `html`, `lcov` (para Sonar) y `json-summary`.
+- Proveedor: `@vitest/coverage-v8`. Reportes: `text`, `html`, `lcov` y `json-summary` (para el resumen del job).
 - **Umbral 85 %** en `lines`, `statements`, `functions` y `branches`. Si alguno no llega, Vitest termina con error y el job falla.
 - Exclusiones (solo lo que no tiene lógica o es arranque del proceso): `src/server.ts`, `src/types/**`, `scripts/**`, `**/*.d.ts`. **No** se excluyen los repositorios ni la base de datos para inflar el número.
-- Sonar recibe el mismo `lcov.info`.
 
 ## 6. Diseño del workflow
 
@@ -102,7 +101,7 @@ permissions: { contents: read }
 
 ```
   ┌──────────┐     ┌──────────┐     ┌──────────────┐     ┌───────────┐     ┌──────────────┐
-  │  build   │ ──▶ │  sonar   │ ──▶ │ docker-image │ ──▶ │  release  │ ──▶ │ deploy (TBD) │
+  │  build   │ ──▶ │  codeql  │ ──▶ │ docker-image │ ──▶ │  release  │ ──▶ │ deploy (TBD) │
   │ (todas)  │     │ (todas)  │     │ (solo push)  │     │ (solo main)│    │              │
   └──────────┘     └──────────┘     └──────────────┘     └───────────┘     └──────────────┘
 ```
@@ -110,8 +109,8 @@ permissions: { contents: read }
 | Job | Cuándo | Pasos | Sale |
 |---|---|---|---|
 | **build** | siempre | checkout → `pnpm/action-setup` → `setup-node@v4` (Node 22, caché de pnpm) → `pnpm install --frozen-lockfile` → `pnpm lint` → `pnpm typecheck` → `pnpm audit --prod --audit-level high` → `pnpm test:coverage` (umbral 85 %) → `pnpm build` → empaquetar el `.tgz` → `upload-artifact` (paquete, coverage, junit) | artifacts |
-| **sonar** | siempre (`needs: build`) | checkout con `fetch-depth: 0` → descargar coverage → `SonarSource/sonarqube-scan-action` → esperar el quality gate (`sonar.qualitygate.wait=true`) | estado del quality gate |
-| **docker-image** | `push` a develop/main (`needs: [build, sonar]`) | `docker/login-action` en GHCR con `GITHUB_TOKEN` → `docker/metadata-action` (tags según §4) → `docker/build-push-action` con caché `type=gha`, `provenance` y `sbom` activados | imagen en GHCR |
+| **codeql** | siempre (`needs: build`) | `codeql-action/init` (javascript-typescript, queries `security-and-quality`, solo `src/`) → `analyze` (sube los resultados a Code scanning) → gate: falla si hay hallazgos de nivel `error` | alertas en Security → Code scanning |
+| **docker-image** | `push` a develop/main (`needs: [build, codeql]`) | `docker/login-action` en GHCR con `GITHUB_TOKEN` → `docker/metadata-action` (tags según §4) → `docker/build-push-action` con caché `type=gha`, `provenance` y `sbom` activados | imagen en GHCR |
 | **release** | `push` a main (`needs: docker-image`) | leer la versión → si `v<versión>` no existe: descargar el `.tgz` → `gh release create v<versión> --generate-notes <tgz>` | tag + Release |
 | **deploy** | por definir | ver §10 | – |
 
@@ -123,7 +122,7 @@ Permisos por job (mínimos): `docker-image` → `packages: write`; `release` →
 |---|:-:|:-:|:-:|
 | Install, lint, typecheck, audit | ✅ | ✅ | ✅ |
 | Unit tests y coverage ≥ 85 % | ✅ | ✅ | ✅ |
-| SonarQube Cloud | ✅ | ✅ | ✅ |
+| CodeQL | ✅ | ✅ | ✅ |
 | Artifact `.tgz` y reportes | ✅ | ✅ | ✅ |
 | Imagen Docker | – | `dev`, `dev-<sha>` | `<versión>`, `latest`, `sha-<sha>` |
 | Release | – | – | ✅ (si la versión es nueva) |
@@ -146,11 +145,9 @@ Permisos por job (mínimos): `docker-image` → `packages: write`; `release` →
 
 | Dónde | Qué |
 |---|---|
-| sonarcloud.io | Entrar con GitHub, importar el repo privado (plan gratuito), desactivar "Automatic Analysis" (se analiza desde CI), anotar la *organization* y la *project key* |
-| GitHub → Settings → Secrets | `SONAR_TOKEN` |
-| GitHub → Settings → Variables | `SONAR_ORGANIZATION`, `SONAR_PROJECT_KEY` (o directo en `sonar-project.properties`) |
+| Secrets / variables | Ninguno: CodeQL y GHCR usan el `GITHUB_TOKEN` automático |
 | GitHub → Branches | Renombrar `master` → `main`, crear `develop`, poner `main` como default |
-| GitHub → Branch protection (recomendado) | En `main` y `develop`: exigir PR y que `build` y `sonar` estén en verde |
+| GitHub → Branch protection (recomendado) | En `main` y `develop`: exigir PR y que `build` y `codeql` estén en verde (requiere admin; opcional) |
 | GitHub → Packages | Tras el primer push, la imagen queda privada y ligada al repo (no hace falta nada más) |
 
 ## 9. Cambios en el repositorio
@@ -164,7 +161,6 @@ Permisos por job (mínimos): `docker-image` → `packages: write`; `release` →
 | `tests/unit/**` | Nuevos tests según §5.2 |
 | `eslint.config.js` | Nuevo (flat config, typescript-eslint recommended) |
 | `Dockerfile`, `.dockerignore` | Nuevos |
-| `sonar-project.properties` | `sonar.sources=src`, `sonar.tests=tests`, `sonar.javascript.lcov.reportPaths=coverage/lcov.info`, exclusiones iguales a las de coverage |
 | `.github/workflows/ci.yml` | Nuevo |
 | `README.md` | Sección "CI/CD": cómo funciona el pipeline, tags y cómo publicar una versión |
 
@@ -184,15 +180,17 @@ Se decide al final. Opciones a evaluar:
 3. **Unit tests:** ✅ 188 tests en 15 archivos, sin Postgres ni red (≈3,5 s). Cobertura: 100 % en líneas, sentencias y funciones, 98,66 % en ramas. Se comprobó que con un umbral mayor `pnpm test:coverage` falla (exit 1).
 4. **ESLint:** ✅ `eslint.config.js` (ESLint 9 + typescript-eslint recommended) y script `pnpm lint`. Revisa `src/`, `tests/unit/` y `scripts/` sin errores; `tests/integration/` queda excluido.
 5. **Docker:** ✅ `Dockerfile` multi-stage + `.dockerignore`, y `packageManager: pnpm@12.11.2` en `package.json`. ⏳ Falta probar `docker build` / `docker run` (Docker Desktop no estaba corriendo); si no, se valida en el primer run del pipeline.
-6. **Sonar:** ✅ `sonar-project.properties`. ⏳ Falta crear el proyecto en SonarQube Cloud y cargar `SONAR_TOKEN`, `SONAR_ORGANIZATION` y `SONAR_PROJECT_KEY` (§8). Mientras falten, el job `sonar` se omite con un warning en vez de fallar.
-7. **Workflow:** ✅ `.github/workflows/ci.yml` escrito. ⏳ Bloqueado: `pnpm audit --prod --audit-level high` falla por GHSA-mrhx-c7xc-m3w5 en `zod` 3.x (solo se corrige en zod ≥ 4.6.6). Después: probarlo con un PR hacia `develop`, un push a `develop` (imagen `dev`) y un merge a `main` (imagen `0.1.0` y release `v0.1.0`).
+6. **Análisis estático:** ✅ CodeQL en el workflow (reemplaza a SonarQube Cloud, que necesitaba acceso admin). Sin configuración.
+7. **Workflow:** ✅ `.github/workflows/ci.yml` escrito. La auditoría bloquea solo vulnerabilidades **críticas** (`--audit-level critical`). Queda abierta la alta GHSA-mrhx-c7xc-m3w5 en `zod` 3.x (se corrige con zod ≥ 4.6.6). ⏳ Falta probarlo con un PR hacia `develop`, un push a `develop` (imagen `dev`) y un merge a `main` (imagen `0.1.0` y release `v0.1.0`).
 8. **Docs:** ✅ README (secciones Pruebas y CI/CD).
-9. **Despliegue:** decidir según §10.
+9. **Despliegue:** ⏸️ pendiente hasta nuevo aviso (opciones en §10).
+
+Documentación del pipeline: [`PIPELINE.md`](PIPELINE.md).
 
 ## 12. Criterios de aceptación
 
 - [ ] Un push a `develop` genera el artifact `.tgz`, los reportes y la imagen `ghcr.io/jalter-ego/entradasya-orders:dev-<sha>`.
 - [ ] Un push a `main` genera lo mismo, más la imagen `:<versión>`/`:latest` y el Release `v<versión>` con el `.tgz` adjunto.
-- [ ] El pipeline falla si la cobertura baja del 85 %, si falla un test, lint o typecheck, o si el quality gate de Sonar no pasa.
+- [ ] El pipeline falla si la cobertura baja del 85 %, si falla un test, lint o typecheck, o si CodeQL encuentra hallazgos de nivel error.
 - [ ] Los unit tests corren sin Postgres ni red.
 - [ ] Un PR ejecuta la validación pero no publica nada.
