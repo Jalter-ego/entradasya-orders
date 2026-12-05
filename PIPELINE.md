@@ -5,17 +5,19 @@ Archivo: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
 ## Vista general
 
 ```
-  ┌──────────┐     ┌──────────┐     ┌──────────────┐     ┌────────────┐
-  │  build   │ ──▶ │  codeql  │ ──▶ │ docker-image │ ──▶ │  release   │
-  │ (siempre)│     │ (siempre)│     │ (solo push)  │     │ (solo main)│
-  └──────────┘     └──────────┘     └──────────────┘     └────────────┘
+  build ─▶ codeql ─▶ code-scan ─▶ dockerfile-scan ─▶ docker-build ─▶ image-scan ─▶ docker-image ─▶ release
+                     (Semgrep)    (Terrascan/Tenable)                  (Grype)       (solo push)    (solo main)
 ```
+
+Las etapas de seguridad (`code-scan`, `dockerfile-scan`, `image-scan`) bloquean el pipeline: si
+encuentran un problema, la imagen no se construye o no se publica en GHCR.
 
 | | PR | push `develop` | push `main` |
 |---|:-:|:-:|:-:|
 | Install, lint, typecheck, audit | ✅ | ✅ | ✅ |
 | Unit tests + coverage ≥ 85 % | ✅ | ✅ | ✅ |
 | CodeQL | ✅ | ✅ | ✅ |
+| Semgrep, Terrascan (Tenable), build de imagen + Grype | ✅ | ✅ | ✅ |
 | Artifacts (`.tgz` + reportes) | ✅ | ✅ | ✅ |
 | Imagen Docker | – | `dev`, `dev-<sha>` | `<versión>`, `latest`, `sha-<sha>` |
 | GitHub Release | – | – | ✅ (si la versión es nueva) |
